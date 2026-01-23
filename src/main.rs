@@ -1,6 +1,8 @@
 use std::env;
 use std::fs;
 
+mod instructions;
+
 const REG: [[&str; 8]; 2] = [
     ["al", "cl", "dl", "bl", "ah", "ch", "dh", "bh"],
     ["ah", "cx", "dx", "bx", "sp", "bp", "si", "di"],
@@ -8,12 +10,15 @@ const REG: [[&str; 8]; 2] = [
 
 const ADDR_CALC: [&str; 8] = ["bx+si", "bx+di", "bp+si", "bp+di", "si", "di", "bp", "bx"];
 
-fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<String>) {
-    let mut byte_counter = 0;
+#[derive(Debug)]
+enum DecodeError {
+    UnexpectedEoI,
+}
 
-    while byte_counter < instructions.len() {
-        let current_byte = instructions[byte_counter];
-
+fn process_instructions(
+    instructions_stream: &mut crate::instructions::stream::InstructionStream,
+) -> Result<(), DecodeError> {
+    while let Some(current_byte) = instructions_stream.read_byte() {
         //MOVs
         //
         //Register/memory to/from register
@@ -21,8 +26,9 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
             let instruction_source = (current_byte & 0b0000010) >> 1;
             let data_width = current_byte & 0b0000001;
 
-            byte_counter += 1;
-            let reg_byte = instructions[byte_counter];
+            let reg_byte = instructions_stream
+                .read_byte()
+                .ok_or(DecodeError::UnexpectedEoI)?;
             let reg = (reg_byte & 0b00111000) >> 3;
             let rm_r = reg_byte & 0b00000111;
             let mod_r = (reg_byte & 0b11000000) >> 6;
@@ -35,17 +41,17 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                     if rm_r == 0b110 {
                         //16 bit displacement in this case
                         //ignore effective_addr_calculation since we take directly the address
-                        byte_counter += 1;
-                        let disp_lo: u8 = instructions[byte_counter];
-                        byte_counter += 1;
-                        let disp_hi: u8 = instructions[byte_counter];
-                        let direct_addres: u16 = ((disp_hi as u16) << 8) | (disp_lo as u16);
+                        let displacement = instructions_stream
+                            .read_bytes::<2>()
+                            .ok_or(DecodeError::UnexpectedEoI)?;
+                        let direct_addres: u16 =
+                            ((displacement[1] as u16) << 8) | (displacement[0] as u16);
                         if instruction_source == 1 {
-                            decoded_instructions.push(
+                            instructions_stream.push_asm(
                                 String::from("mov ") + register + ", " + &direct_addres.to_string(),
                             );
                         } else {
-                            decoded_instructions.push(
+                            instructions_stream.push_asm(
                                 String::from("mov ")
                                     + &direct_addres.to_string()
                                     + ", "
@@ -55,7 +61,7 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                     } else {
                         let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
                         if instruction_source == 1 {
-                            decoded_instructions.push(
+                            instructions_stream.push_asm(
                                 String::from("mov ")
                                     + &register.to_string()
                                     + ", "
@@ -64,7 +70,7 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                                     + "]",
                             );
                         } else {
-                            decoded_instructions.push(
+                            instructions_stream.push_asm(
                                 String::from("mov ")
                                     + "["
                                     + effective_addr_calculation
@@ -78,9 +84,10 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                 0b0001 => {
                     //Same as in 00 but we have a byte displacement to add to register in
                     //for example SI+0x02
-                    byte_counter += 1;
                     let register = &REG[data_width as usize][reg as usize];
-                    let disp_lo: u8 = instructions[byte_counter];
+                    let disp_lo = instructions_stream
+                        .read_byte()
+                        .ok_or(DecodeError::UnexpectedEoI)?;
                     let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
 
                     let displacement_string = match disp_lo {
@@ -92,7 +99,7 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                         effective_addr_calculation.to_owned() + &displacement_string;
 
                     if instruction_source == 1 {
-                        decoded_instructions.push(
+                        instructions_stream.push_asm(
                             String::from("mov ")
                                 + &register.to_string()
                                 + ", "
@@ -101,7 +108,7 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                                 + "]",
                         );
                     } else {
-                        decoded_instructions.push(
+                        instructions_stream.push_asm(
                             String::from("mov ")
                                 + "["
                                 + &effective_address
@@ -112,18 +119,17 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                     }
                 }
                 0b0010 => {
-                    byte_counter += 1;
                     let register = &REG[data_width as usize][reg as usize];
-                    let disp_lo: u8 = instructions[byte_counter];
-                    byte_counter += 1;
-                    let disp_hi: u8 = instructions[byte_counter];
-                    let displacement_16bit = (disp_hi as u16) << 8 | disp_lo as u16;
+                    let displacement = instructions_stream
+                        .read_bytes::<2>()
+                        .ok_or(DecodeError::UnexpectedEoI)?;
+                    let displacement_16bit = (displacement[1] as u16) << 8 | displacement[0] as u16;
                     let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
                     let effective_address = effective_addr_calculation.to_owned()
                         + "+"
                         + &displacement_16bit.to_string();
                     if instruction_source == 1 {
-                        decoded_instructions.push(
+                        instructions_stream.push_asm(
                             String::from("mov ")
                                 + &register.to_string()
                                 + ", "
@@ -132,7 +138,7 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                                 + "]",
                         );
                     } else {
-                        decoded_instructions.push(
+                        instructions_stream.push_asm(
                             String::from("mov ")
                                 + "["
                                 + &effective_address
@@ -152,8 +158,8 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
                     };
                     let dest_reg = &REG[data_width as usize][dest_idx as usize];
                     let src_reg = &REG[data_width as usize][src_idx as usize];
-                    decoded_instructions
-                        .push(String::from("mov ") + &format!("{}, {}", dest_reg, src_reg));
+                    instructions_stream
+                        .push_asm(String::from("mov ") + &format!("{}, {}", dest_reg, src_reg));
                 }
                 _ => {
                     panic!("Non allowed value {}", mod_r);
@@ -169,19 +175,22 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
             let reg = current_byte & 0b00000111;
             let register = &REG[data_width as usize][reg as usize];
             if data_width == 1 {
-                byte_counter += 1;
-                let data1: u8 = instructions[byte_counter];
-                byte_counter += 1;
-                let data2: u8 = instructions[byte_counter];
-                println!("{:02X} {:02X}", data2, data1);
-                let data: u16 = (data2 as u16) << 8 | data1 as u16;
-                decoded_instructions
-                    .push(String::from("mov ") + &register.to_string() + ", " + &data.to_string());
+                let data = instructions_stream
+                    .read_bytes::<2>()
+                    .ok_or(DecodeError::UnexpectedEoI)?;
+                println!("{:02X} {:02X}", data[1], data[0]);
+                let data: u16 = (data[1] as u16) << 8 | data[0] as u16;
+                instructions_stream.push_asm(
+                    String::from("mov ") + &register.to_string() + ", " + &data.to_string(),
+                );
             } else {
-                byte_counter += 1;
-                let data: u8 = instructions[byte_counter];
-                decoded_instructions
-                    .push(String::from("mov ") + &register.to_string() + ", " + &data.to_string());
+                let data: u8 = instructions_stream
+                    .read_byte()
+                    .ok_or(DecodeError::UnexpectedEoI)?;
+
+                instructions_stream.push_asm(
+                    String::from("mov ") + &register.to_string() + ", " + &data.to_string(),
+                );
             }
         }
         //Memory to accumulator
@@ -196,22 +205,21 @@ fn process_instructions(instructions: &[u8], decoded_instructions: &mut Vec<Stri
         //segment register to register/memory
         else if (current_byte & 0xFF) == 0b10001100 {
         }
-
-        byte_counter += 1;
     }
+    Ok(())
 }
 
 fn main() {
-    let mut decoded_instructions: Vec<String> = Vec::new();
     let args: Vec<String> = env::args().collect();
     println!("Number of arguments: {}", args.len());
     println!("Arguments: {:?}", args);
 
     let data: Vec<u8> = fs::read(&args[1]).expect("Filed not found");
-
-    process_instructions(&data, &mut decoded_instructions);
-
-    for instruction in decoded_instructions {
-        println!("{}", instruction);
+    let mut instructions = crate::instructions::stream::InstructionStream::new(data);
+    match process_instructions(&mut instructions) {
+        Ok(()) => instructions.print_assembly(),
+        Err(DecodeError::UnexpectedEoI) => {
+            eprintln!("Error: Unexpected end of file, binary corruped?")
+        }
     }
 }
