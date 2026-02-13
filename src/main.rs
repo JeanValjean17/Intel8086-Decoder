@@ -40,7 +40,9 @@ fn decode_modrm(
                 let displacement = instructions_stream
                     .read_bytes::<2>()
                     .ok_or(DecodeError::UnexpectedEoI)?;
-                let direct_addres: u16 = ((displacement[1] as u16) << 8) | (displacement[0] as u16);
+
+                let direct_addres: i16 =
+                    (((displacement[1] as u16) << 8) | (displacement[0] as u16)) as i8 as i16;
                 if instruction_source == 1 {
                     instructions_stream
                         .push_asm(mnemonic + " " + register + ", " + &direct_addres.to_string());
@@ -85,21 +87,30 @@ fn decode_modrm(
                 .ok_or(DecodeError::UnexpectedEoI)?;
             let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
 
+            // instructions_stream.push_asm(format!("{:b}", disp_lo));
             let displacement_string = match disp_lo {
                 0 => String::new(),
                 _ => "+".to_owned() + &disp_lo.to_string(),
             };
-
-            let effective_address = effective_addr_calculation.to_owned() + &displacement_string;
+            //
+            // let effective_address = effective_addr_calculation.to_owned() + &displacement_string;
 
             if instruction_source == 1 {
-                instructions_stream.push_asm(
-                    mnemonic + " " + &register.to_string() + ", " + "[" + &effective_address + "]",
-                );
+                instructions_stream.push_asm(format!(
+                    "{} {}, [{}{}]",
+                    mnemonic, register, effective_addr_calculation, displacement_string
+                ));
+                // instructions_stream.push_asm(
+                //     mnemonic + " " + &register.to_string() + ", " + "[" + &effective_address + "]",
+                // );
             } else {
-                instructions_stream.push_asm(
-                    mnemonic + " " + "[" + &effective_address + "]" + ", " + &register.to_string(),
-                );
+                instructions_stream.push_asm(format!(
+                    "{} [{}{}], {}",
+                    mnemonic, effective_addr_calculation, displacement_string, register
+                ));
+                // instructions_stream.push_asm(
+                //     mnemonic + " " + "[" + &effective_address + "]" + ", " + &register.to_string(),
+                // );
             }
             Ok(())
         }
@@ -108,7 +119,9 @@ fn decode_modrm(
             let displacement = instructions_stream
                 .read_bytes::<2>()
                 .ok_or(DecodeError::UnexpectedEoI)?;
-            let displacement_16bit = (displacement[1] as u16) << 8 | displacement[0] as u16;
+            // instructions_stream.push_asm(format!("{:b} {:b}", displacement[1], displacement[0]));
+
+            let displacement_16bit = ((displacement[1] as u16) << 8 | displacement[0] as u16);
             let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
             let effective_address =
                 effective_addr_calculation.to_owned() + "+" + &displacement_16bit.to_string();
@@ -155,6 +168,7 @@ fn decode_immediate_to_rm(
 
     let sign = (current_byte & 0b00000010) >> 1;
     let data_width = current_byte & 0b00000001;
+    // instructions_stream.push_asm(format!("{:b}", reg_byte));
 
     let mnemonic = match reg {
         0b101 => "sub",
@@ -187,65 +201,108 @@ fn decode_immediate_to_rm(
         0b01 => {
             let disp_lo = instructions_stream
                 .read_byte()
-                .ok_or(DecodeError::UnexpectedEoI)?;
+                .ok_or(DecodeError::UnexpectedEoI)? as i8 as i16;
             let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
 
-            let displacement_string = match disp_lo {
-                0 => String::new(),
-                _ => "+".to_owned() + &disp_lo.to_string(),
-            };
-            Ok(format!(
-                "[{}{}]",
-                effective_addr_calculation, displacement_string
-            ))
+            Ok(format!("[{}{}]", effective_addr_calculation, disp_lo))
         }
         // 16 bit displacement
         0b10 => {
             let displacement = instructions_stream
                 .read_bytes::<2>()
                 .ok_or(DecodeError::UnexpectedEoI)?;
-            let displacement_16bit = (displacement[1] as u16) << 8 | displacement[0] as u16;
+
+            let displacement_16bit =
+                ((displacement[1] as u16) << 8 | displacement[0] as u16) as i16;
             let effective_addr_calculation: &str = &ADDR_CALC[rm_r as usize];
-            let displacement_string = match displacement_16bit {
-                0 => String::new(),
-                _ => "+".to_owned() + &displacement_16bit.to_string(),
-            };
 
             Ok(format!(
                 "[{}{}]",
-                effective_addr_calculation, displacement_string
+                effective_addr_calculation, displacement_16bit
             ))
         }
         // register
         0b11 => {
             let register = &REG[data_width as usize][rm_r as usize];
-            Ok(format!("{} {}", mnemonic, register))
+            Ok(format!("{}", register))
         }
         _ => Err(DecodeError::UnexpectedEoI),
     }?;
 
     let immediate: i16 = match (sign, data_width) {
-        (0, 0) => instructions_stream
-            .read_byte()
-            .ok_or(DecodeError::UnexpectedEoI)? as i16,
+        (0, 0) => {
+            let byte = instructions_stream
+                .read_byte()
+                .ok_or(DecodeError::UnexpectedEoI)? as i16;
+            byte
+        }
         (0, 1) => {
             let bytes = instructions_stream
                 .read_bytes::<2>()
                 .ok_or(DecodeError::UnexpectedEoI)?;
-            (bytes[1] as i16) << 8 | bytes[0] as i16
+
+            let word = (bytes[1] as i16) << 8 | bytes[0] as i16;
+            word
         }
-        (1, _) => instructions_stream
-            .read_byte()
-            .ok_or(DecodeError::UnexpectedEoI)? as i8 as i16,
+        (1, _) => {
+            let byte = instructions_stream
+                .read_byte()
+                .ok_or(DecodeError::UnexpectedEoI)? as i8 as i16;
+            byte
+        }
         _ => panic!("unreachable"),
     };
 
-    let instruction = format!(
-        "{} {} {} {}",
-        mnemonic, size_prefix, left_operand, immediate
-    );
+    let instruction: String = match size_prefix {
+        "" => {
+            format!("{} {}, {}", mnemonic, left_operand, immediate)
+        }
+        _ => {
+            format!(
+                "{} {} {}, {}",
+                mnemonic, size_prefix, left_operand, immediate
+            )
+        }
+    };
     instructions_stream.push_asm(instruction);
 
+    Ok(())
+}
+
+fn imm_from_accum(
+    mnemonic: String,
+    data_width: u8,
+    instructions_stream: &mut crate::instructions::stream::InstructionStream,
+) -> Result<(), DecodeError> {
+    match data_width {
+        0 => {
+            let immediate = instructions_stream
+                .read_byte()
+                .ok_or(DecodeError::UnexpectedEoI)? as i8 as i16;
+            instructions_stream.push_asm(format!("{} {}, {}", mnemonic, "al", immediate));
+        }
+        1 => {
+            let data = instructions_stream
+                .read_bytes::<2>()
+                .ok_or(DecodeError::UnexpectedEoI)?;
+            let immediate: i16 = (((data[1] as u16) << 8) | (data[0] as u16)) as i16;
+            instructions_stream.push_asm(format!("{} {}, {}", mnemonic, "ax", immediate));
+        }
+        _ => {
+            return Err(DecodeError::UnexpectedModRValue);
+        }
+    }
+    Ok(())
+}
+
+fn conditional_jump(
+    mnemonic: String,
+    instructions_stream: &mut crate::instructions::stream::InstructionStream,
+) -> Result<(), DecodeError> {
+    let jump = instructions_stream
+        .read_byte()
+        .ok_or(DecodeError::UnexpectedEoI)? as i8 as i16;
+    instructions_stream.push_asm(format!("{} {}", mnemonic, jump));
     Ok(())
 }
 
@@ -259,61 +316,136 @@ fn process_instructions(
         let opcode_4 = (current_byte & 0b11110000) >> 4;
 
         let instruction_source = (current_byte & 0b0000010) >> 1;
-        let data_width = current_byte & 0b0000001;
+        let data_width = current_byte & 0b00000001;
 
-        match opcode_6 {
-            0b100010 => decode_modrm(
-                String::from("mov"),
-                instruction_source,
-                data_width,
-                instructions_stream,
-            )?,
-            0b000000 => decode_modrm(
-                String::from("add"),
-                instruction_source,
-                data_width,
-                instructions_stream,
-            )?,
-            0b001010 => decode_modrm(
-                String::from("sub"),
-                instruction_source,
-                data_width,
-                instructions_stream,
-            )?,
-            0b001110 => decode_modrm(
-                String::from("cmp"),
-                instruction_source,
-                data_width,
-                instructions_stream,
-            )?,
-            0b100000 => {
-                decode_immediate_to_rm(current_byte, instructions_stream)?;
+        // instructions_stream.push_asm(format!("current byte: {:b}", current_byte));
+
+        match opcode_8 {
+            0b01110100 => {
+                conditional_jump(String::from("je"), instructions_stream)?;
             }
-            _ => match opcode_4 {
-                0b1011 => {
-                    let data_width = (current_byte & 0b00001000) >> 3;
-                    let reg = current_byte & 0b00000111;
-                    let register = &REG[data_width as usize][reg as usize];
-                    if data_width == 1 {
-                        let data = instructions_stream
-                            .read_bytes::<2>()
-                            .ok_or(DecodeError::UnexpectedEoI)?;
-                        println!("{:02X} {:02X}", data[1], data[0]);
-                        let data: u16 = (data[1] as u16) << 8 | data[0] as u16;
-                        instructions_stream.push_asm(
-                            String::from("mov ") + &register.to_string() + ", " + &data.to_string(),
-                        );
-                    } else {
-                        let data: u8 = instructions_stream
-                            .read_byte()
-                            .ok_or(DecodeError::UnexpectedEoI)?;
-
-                        instructions_stream.push_asm(
-                            String::from("mov ") + &register.to_string() + ", " + &data.to_string(),
-                        );
+            0b01111100 => {
+                conditional_jump(String::from("jl"), instructions_stream)?;
+            }
+            0b01111110 => {
+                conditional_jump(String::from("jle"), instructions_stream)?;
+            }
+            0b01110010 => {
+                conditional_jump(String::from("jb"), instructions_stream)?;
+            }
+            0b01110110 => {
+                conditional_jump(String::from("jbe"), instructions_stream)?;
+            }
+            0b01111010 => {
+                conditional_jump(String::from("jp"), instructions_stream)?;
+            }
+            0b01110000 => {
+                conditional_jump(String::from("jo"), instructions_stream)?;
+            }
+            0b01111000 => {
+                conditional_jump(String::from("js"), instructions_stream)?;
+            }
+            0b01110101 => {
+                conditional_jump(String::from("jne"), instructions_stream)?;
+            }
+            0b01111101 => {
+                conditional_jump(String::from("jnl"), instructions_stream)?;
+            }
+            0b01111111 => {
+                conditional_jump(String::from("jnle"), instructions_stream)?;
+            }
+            0b01110011 => {
+                conditional_jump(String::from("jnb"), instructions_stream)?;
+            }
+            0b01110111 => {
+                conditional_jump(String::from("jnbe"), instructions_stream)?;
+            }
+            0b01111011 => {
+                conditional_jump(String::from("jnp"), instructions_stream)?;
+            }
+            0b01110001 => {
+                conditional_jump(String::from("jno"), instructions_stream)?;
+            }
+            0b01111001 => {
+                conditional_jump(String::from("jns"), instructions_stream)?;
+            }
+            0b11100010 => {
+                conditional_jump(String::from("loop"), instructions_stream)?;
+            }
+            0b11100001 => {
+                conditional_jump(String::from("loopz"), instructions_stream)?;
+            }
+            0b11100000 => {
+                conditional_jump(String::from("loopnz"), instructions_stream)?;
+            }
+            0b11100011 => {
+                conditional_jump(String::from("jcxz"), instructions_stream)?;
+            }
+            _ => match opcode_7 {
+                0b10 => imm_from_accum(String::from("add"), data_width, instructions_stream)?,
+                0b10110 => imm_from_accum(String::from("sub"), data_width, instructions_stream)?,
+                0b11110 => imm_from_accum(String::from("cmp"), data_width, instructions_stream)?,
+                _ => match opcode_6 {
+                    0b100010 => decode_modrm(
+                        String::from("mov"),
+                        instruction_source,
+                        data_width,
+                        instructions_stream,
+                    )?,
+                    0b000000 => decode_modrm(
+                        String::from("add"),
+                        instruction_source,
+                        data_width,
+                        instructions_stream,
+                    )?,
+                    0b001010 => decode_modrm(
+                        String::from("sub"),
+                        instruction_source,
+                        data_width,
+                        instructions_stream,
+                    )?,
+                    0b001110 => decode_modrm(
+                        String::from("cmp"),
+                        instruction_source,
+                        data_width,
+                        instructions_stream,
+                    )?,
+                    0b100000 => {
+                        decode_immediate_to_rm(current_byte, instructions_stream)?;
                     }
-                }
-                _ => (),
+                    _ => match opcode_4 {
+                        0b1011 => {
+                            let data_width = (current_byte & 0b00001000) >> 3;
+                            let reg = current_byte & 0b00000111;
+                            let register = &REG[data_width as usize][reg as usize];
+                            if data_width == 1 {
+                                let data = instructions_stream
+                                    .read_bytes::<2>()
+                                    .ok_or(DecodeError::UnexpectedEoI)?;
+                                let data = (data[1] as u16) << 8 | data[0] as u16;
+                                instructions_stream.push_asm(
+                                    String::from("mov ")
+                                        + &register.to_string()
+                                        + ", "
+                                        + &data.to_string(),
+                                );
+                            } else {
+                                let data = instructions_stream
+                                    .read_byte()
+                                    .ok_or(DecodeError::UnexpectedEoI)?
+                                    as i8 as i16;
+
+                                instructions_stream.push_asm(
+                                    String::from("mov ")
+                                        + &register.to_string()
+                                        + ", "
+                                        + &data.to_string(),
+                                );
+                            }
+                        }
+                        _ => (),
+                    },
+                },
             },
         }
         //MOVs
